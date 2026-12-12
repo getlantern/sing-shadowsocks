@@ -20,6 +20,7 @@ import (
 	"github.com/sagernet/sing-shadowsocks/shadowaead"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing/common/bufio"
 	"github.com/sagernet/sing/common/cache"
 	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
@@ -516,6 +517,16 @@ type serverPacketWriter struct {
 }
 
 func (w *serverPacketWriter) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
+	err := w.seal(buffer, destination)
+	if err != nil {
+		return err
+	}
+	return w.source.WritePacket(buffer, M.SocksaddrFromNet(w.nat.LocalAddr()))
+}
+
+// seal frames and encrypts a packet from destination in place, releasing
+// the buffer if it fails.
+func (w *serverPacketWriter) seal(buffer *buf.Buffer, destination M.Socksaddr) error {
 	var hdrLen int
 	if w.udpCipher != nil {
 		hdrLen = PacketNonceSize
@@ -571,7 +582,72 @@ func (w *serverPacketWriter) WritePacket(buffer *buf.Buffer, destination M.Socks
 		buffer.Extend(shadowaead.Overhead)
 		w.udpBlockCipher.Encrypt(packetHeader, packetHeader)
 	}
-	return w.source.WritePacket(buffer, M.SocksaddrFromNet(w.nat.LocalAddr()))
+	return nil
+}
+
+// CreatePacketBatchWriter offers a batch writer when the conn the packets go
+// back through has one: it seals each packet as WritePacket does, in order,
+// and hands the batch on in one write.
+func (w *serverPacketWriter) CreatePacketBatchWriter() (N.PacketBatchWriter, bool) {
+	writer, created := bufio.CreatePacketBatchWriter(w.source)
+	if !created {
+		return nil, false
+	}
+	return &serverPacketBatchWriter{serverPacketWriter: w, writer: writer}, true
+}
+
+type serverPacketBatchWriter struct {
+	*serverPacketWriter
+	writer  N.PacketBatchWriter
+	sources []M.Socksaddr
+}
+
+func (w *serverPacketBatchWriter) WritePacketBatch(buffers []*buf.Buffer, destinations []M.Socksaddr) error {
+	return w.WritePacketBatchProgress(buffers, destinations, nil)
+}
+
+// WritePacketBatchProgress seals the batch and writes it to the client. If a
+// packet fails to seal, the packets before it are written, the rest
+// released, and its error returned, as writing them one by one would.
+func (w *serverPacketBatchWriter) WritePacketBatchProgress(buffers []*buf.Buffer, destinations []M.Socksaddr, progress func()) error {
+	if len(buffers) == 0 || len(buffers) != len(destinations) {
+		buf.ReleaseMulti(buffers)
+		return os.ErrInvalid
+	}
+	source := M.SocksaddrFromNet(w.nat.LocalAddr())
+	w.sources = w.sources[:0]
+	for index, buffer := range buffers {
+		err := w.seal(buffer, destinations[index])
+		if err != nil {
+			buf.ReleaseMulti(buffers[index+1:])
+			if index > 0 {
+				writeErr := writePacketBatchProgress(w.writer, buffers[:index], w.sources, progress)
+				if writeErr != nil {
+					return writeErr
+				}
+			}
+			return err
+		}
+		w.sources = append(w.sources, source)
+	}
+	return writePacketBatchProgress(w.writer, buffers, w.sources, progress)
+}
+
+func (w *serverPacketBatchWriter) Upstream() any {
+	return w.serverPacketWriter
+}
+
+// writePacketBatchProgress passes progress to a writer that reports it per
+// packet, as a pacing writer does, so the timeout wrappers above see a long
+// batch as activity.
+func writePacketBatchProgress(writer N.PacketBatchWriter, buffers []*buf.Buffer, destinations []M.Socksaddr, progress func()) error {
+	type progressWriter interface {
+		WritePacketBatchProgress(buffers []*buf.Buffer, destinations []M.Socksaddr, progress func()) error
+	}
+	if pw, ok := writer.(progressWriter); ok && progress != nil {
+		return pw.WritePacketBatchProgress(buffers, destinations, progress)
+	}
+	return writer.WritePacketBatch(buffers, destinations)
 }
 
 func (w *serverPacketWriter) FrontHeadroom() int {
