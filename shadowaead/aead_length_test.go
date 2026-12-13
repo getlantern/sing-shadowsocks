@@ -14,7 +14,9 @@ func sealChunk(t *testing.T, length int) []byte {
 	t.Helper()
 	aead := newTestAEAD(t)
 	nonce := make([]byte, aead.NonceSize())
-	wire := aead.Seal(nil, nonce, binary.BigEndian.AppendUint16(nil, uint16(length)), nil)
+	var lengthBytes [2]byte
+	binary.BigEndian.PutUint16(lengthBytes[:], uint16(length))
+	wire := aead.Seal(nil, nonce, lengthBytes[:], nil)
 	increaseNonce(nonce)
 	return aead.Seal(wire, nonce, make([]byte, length), nil)
 }

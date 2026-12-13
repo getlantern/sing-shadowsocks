@@ -41,8 +41,10 @@ func sealClientPacket(t *testing.T, psk []byte, sessionKeyPSK []byte, identity [
 	common.Must1(rand.Read(header[:8]))
 	binary.BigEndian.PutUint64(header[8:], 1)
 	body := []byte{HeaderTypeClient}
-	body = binary.BigEndian.AppendUint64(body, uint64(time.Now().Unix()))
-	body = binary.BigEndian.AppendUint16(body, paddingLen)
+	var fields [10]byte
+	binary.BigEndian.PutUint64(fields[:8], uint64(time.Now().Unix()))
+	binary.BigEndian.PutUint16(fields[8:], paddingLen)
+	body = append(body, fields[:]...)
 	body = append(body, 1, 1, 2, 3, 4, 0, 53) // an IPv4 address, too short for the padding
 	aead := common.Must1(aeadCipher(aes.NewCipher, cipher.NewGCM)(SessionKey(sessionKeyPSK, header[:8], len(psk))))
 	sealed := aead.Seal(nil, header[4:16], body, nil)
