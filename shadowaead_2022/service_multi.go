@@ -270,7 +270,8 @@ func (s *MultiService[U]) NewPacket(ctx context.Context, conn N.PacketConn, buff
 }
 
 func (s *MultiService[U]) newPacket(ctx context.Context, conn N.PacketConn, buffer *buf.Buffer, metadata M.Metadata) error {
-	if buffer.Len() < PacketMinimalHeaderSize {
+	// The separate header and the identity header are the first two AES blocks.
+	if buffer.Len() < 2*aes.BlockSize {
 		return ErrPacketTooShort
 	}
 

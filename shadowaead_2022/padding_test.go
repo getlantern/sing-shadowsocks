@@ -156,9 +156,22 @@ func TestRelayServiceRefusesShortPacket(t *testing.T) {
 	iPSK := make([]byte, 16)
 	common.Must1(rand.Read(iPSK))
 	service := common.Must1(NewRelayServiceWithPassword[int]("2022-blake3-aes-128-gcm", base64Key(iPSK), 60, refusingHandler{t}))
-	for _, n := range []int{0, 16, PacketMinimalHeaderSize - 1} {
-		packet := buf.NewPacket()
-		common.Must1(packet.Write(make([]byte, n)))
+	expectShortRefused(t, service)
+}
+
+func TestMultiServiceRefusesShortPacket(t *testing.T) {
+	iPSK := make([]byte, 16)
+	common.Must1(rand.Read(iPSK))
+	service := common.Must1(NewMultiService[int]("2022-blake3-aes-128-gcm", iPSK, 60, refusingHandler{t}, nil))
+	expectShortRefused(t, service)
+}
+
+// Each packet is in a buffer of exactly its own size, so reading past its end
+// panics instead of reading stale bytes from spare capacity.
+func expectShortRefused(t *testing.T, service shadowsocks.Service) {
+	t.Helper()
+	for _, n := range []int{0, 16, PacketMinimalHeaderSize - 1, PacketMinimalHeaderSize, 2*aes.BlockSize - 1} {
+		packet := buf.As(make([]byte, n))
 		err := service.NewPacket(context.Background(), nil, packet, M.Metadata{Source: M.ParseSocksaddr("127.0.0.1:1")})
 		if !errors.Is(err, ErrPacketTooShort) {
 			t.Fatalf("%d bytes: got %v, want ErrPacketTooShort", n, err)
