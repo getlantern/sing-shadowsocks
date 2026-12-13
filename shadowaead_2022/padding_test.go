@@ -34,7 +34,8 @@ func (h refusingHandler) NewError(context.Context, error) {}
 // sealClientPacket builds an AES 2022 client UDP packet as a peer holding
 // the keys would: a block-encrypted header, then a body sealed with the
 // session key, carrying paddingLen with no padding behind it. identity, when
-// set, is the multi-user identity header, already encrypted.
+// set, is the user's 16-byte key hash, which this encrypts into the
+// multi-user identity header.
 func sealClientPacket(t *testing.T, psk []byte, sessionKeyPSK []byte, identity []byte, paddingLen uint16) *buf.Buffer {
 	t.Helper()
 	header := make([]byte, 16)
@@ -126,23 +127,27 @@ func TestSealedClientPacketAccepted(t *testing.T) {
 	uPSK := make([]byte, 16)
 	common.Must1(rand.Read(iPSK))
 	common.Must1(rand.Read(uPSK))
-	handler := acceptingHandler{make(chan M.Metadata, 2)}
-	single := common.Must1(NewService("2022-blake3-aes-128-gcm", iPSK, 60, handler, nil))
-	multi := common.Must1(NewMultiService[int]("2022-blake3-aes-128-gcm", iPSK, 60, handler, nil))
+	singleHandler := acceptingHandler{make(chan M.Metadata, 1)}
+	multiHandler := acceptingHandler{make(chan M.Metadata, 1)}
+	single := common.Must1(NewService("2022-blake3-aes-128-gcm", iPSK, 60, singleHandler, nil))
+	multi := common.Must1(NewMultiService[int]("2022-blake3-aes-128-gcm", iPSK, 60, multiHandler, nil))
 	common.Must(multi.UpdateUsers([]int{1}, [][]byte{uPSK}))
-	for name, send := range map[string]func() error{
-		"single": func() error {
+	for name, c := range map[string]struct {
+		send    func() error
+		relayed chan M.Metadata
+	}{
+		"single": {func() error {
 			return single.NewPacket(context.Background(), nil, sealClientPacket(t, iPSK, iPSK, nil, 0), M.Metadata{})
-		},
-		"multi": func() error {
+		}, singleHandler.relayed},
+		"multi": {func() error {
 			return multi.NewPacket(context.Background(), nil, sealClientPacket(t, iPSK, uPSK, blake3Hash16(uPSK), 0), M.Metadata{})
-		},
+		}, multiHandler.relayed},
 	} {
-		if err := send(); err != nil {
+		if err := c.send(); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		select {
-		case metadata := <-handler.relayed:
+		case metadata := <-c.relayed:
 			if metadata.Destination != M.ParseSocksaddr("1.2.3.4:53") {
 				t.Fatalf("%s: destination %v", name, metadata.Destination)
 			}
