@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/sagernet/sing/common/buf"
+	E "github.com/sagernet/sing/common/exceptions"
 )
 
 // https://shadowsocks.org/en/wiki/AEAD-Ciphers.html
@@ -45,6 +46,8 @@ func putBuffer(buffer []byte) {
 	}
 	_ = buf.Put(buffer)
 }
+
+var ErrPacketTooLarge = E.New("packet too large")
 
 // Reader holds its chunk buffer only while decrypted data is cached, so an
 // idle connection blocked on the next length chunk holds no large buffer.
@@ -95,6 +98,15 @@ func (r *Reader) Upstream() any {
 	return r.upstream
 }
 
+// bufferSize is the largest chunk, payload and tag, the reader takes: its
+// pooled buffer's size, or the length of the buffer the caller gave it.
+func (r *Reader) bufferSize() int {
+	if r.size > 0 {
+		return r.size
+	}
+	return len(r.buffer)
+}
+
 func (r *Reader) readLength() (int, error) {
 	_, err := io.ReadFull(r.upstream, r.header[:])
 	if err != nil {
@@ -115,8 +127,11 @@ func (r *Reader) openLength(lengthChunk []byte) (int, error) {
 // readPayload reads and decrypts a chunk of length bytes into the buffer and
 // caches it.
 func (r *Reader) readPayload(length int) error {
-	r.acquire()
 	end := length + Overhead
+	if end > r.bufferSize() {
+		return ErrPacketTooLarge
+	}
+	r.acquire()
 	_, err := io.ReadFull(r.upstream, r.buffer[:end])
 	if err == nil {
 		_, err = r.cipher.Open(r.buffer[:0], r.nonce, r.buffer[:end], nil)
@@ -207,6 +222,9 @@ func (r *Reader) Read(b []byte) (n int, err error) {
 		return 0, err
 	}
 	end := length + Overhead
+	if end > r.bufferSize() {
+		return 0, ErrPacketTooLarge
+	}
 
 	if len(b) >= end {
 		data := b[:end]
