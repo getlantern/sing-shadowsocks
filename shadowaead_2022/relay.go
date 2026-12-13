@@ -206,6 +206,9 @@ func (s *RelayService[U]) NewPacket(ctx context.Context, conn N.PacketConn, buff
 }
 
 func (s *RelayService[U]) newPacket(ctx context.Context, conn N.PacketConn, buffer *buf.Buffer, metadata M.Metadata) error {
+	if buffer.Len() < PacketMinimalHeaderSize {
+		return ErrPacketTooShort
+	}
 	packetHeader := buffer.To(aes.BlockSize)
 	s.udpBlockCipher.Decrypt(packetHeader, packetHeader)
 
