@@ -248,6 +248,7 @@ func TestServiceBatchWriterBufferOwnership(t *testing.T) {
 		}
 	}
 
+	buf.ReleaseMulti(sink.kept)
 	sink.kept = nil
 	sink.err = errors.New("write failed")
 	failed := newBuffers(3)
