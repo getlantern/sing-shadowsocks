@@ -55,7 +55,7 @@ func newUDPServer(t *testing.T, service func(shadowsocks.Handler) shadowsocks.Se
 			}
 		}
 	}()
-	t.Cleanup(func() { conn.Close() })
+	t.Cleanup(func() { _ = conn.Close() })
 	return s
 }
 
@@ -65,7 +65,7 @@ func (s *udpServer) dial(t *testing.T, method shadowsocks.Method) N.NetPacketCon
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { conn.Close() })
+	t.Cleanup(func() { _ = conn.Close() })
 	return method.DialPacketConn(conn)
 }
 
