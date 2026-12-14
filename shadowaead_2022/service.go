@@ -593,13 +593,15 @@ func (w *serverPacketWriter) CreatePacketBatchWriter() (N.PacketBatchWriter, boo
 	if !created {
 		return nil, false
 	}
-	return &serverPacketBatchWriter{serverPacketWriter: w, writer: writer}, true
+	return &serverPacketBatchWriter{packetWriter: w, writer: writer}, true
 }
 
+// serverPacketBatchWriter holds the packet writer rather than embedding it,
+// so the headroom it needs is counted once, through Upstream.
 type serverPacketBatchWriter struct {
-	*serverPacketWriter
-	writer  N.PacketBatchWriter
-	sources []M.Socksaddr
+	packetWriter *serverPacketWriter
+	writer       N.PacketBatchWriter
+	sources      []M.Socksaddr
 }
 
 func (w *serverPacketBatchWriter) WritePacketBatch(buffers []*buf.Buffer, destinations []M.Socksaddr) error {
@@ -614,10 +616,10 @@ func (w *serverPacketBatchWriter) WritePacketBatchProgress(buffers []*buf.Buffer
 		buf.ReleaseMulti(buffers)
 		return os.ErrInvalid
 	}
-	source := M.SocksaddrFromNet(w.nat.LocalAddr())
+	source := M.SocksaddrFromNet(w.packetWriter.nat.LocalAddr())
 	w.sources = w.sources[:0]
 	for index, buffer := range buffers {
-		err := w.seal(buffer, destinations[index])
+		err := w.packetWriter.seal(buffer, destinations[index])
 		if err != nil {
 			buf.ReleaseMulti(buffers[index+1:])
 			if index > 0 {
@@ -634,7 +636,7 @@ func (w *serverPacketBatchWriter) WritePacketBatchProgress(buffers []*buf.Buffer
 }
 
 func (w *serverPacketBatchWriter) Upstream() any {
-	return w.serverPacketWriter
+	return w.packetWriter
 }
 
 // writePacketBatchProgress passes progress to a writer that reports it per
