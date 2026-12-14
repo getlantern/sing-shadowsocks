@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -873,9 +874,24 @@ func (c *clientPacketConn) Close() error {
 	return common.Close(c.Conn)
 }
 
+// Blake3KeyedHash returns a BLAKE3 XOF keyed from reader. A UDP session
+// draws every XChaCha20 nonce under the shared PSK from it, so reads are
+// serialized: concurrent readers get disjoint parts of the stream and never
+// the same nonce.
 func Blake3KeyedHash(reader io.Reader) io.Reader {
 	key := make([]byte, 32)
 	common.Must1(io.ReadFull(reader, key))
 	h := blake3.New(1024, key)
-	return h.XOF()
+	return &lockedReader{reader: h.XOF()}
+}
+
+type lockedReader struct {
+	access sync.Mutex
+	reader io.Reader
+}
+
+func (r *lockedReader) Read(p []byte) (int, error) {
+	r.access.Lock()
+	defer r.access.Unlock()
+	return r.reader.Read(p)
 }
