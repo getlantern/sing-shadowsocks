@@ -31,13 +31,25 @@ type udpServer struct {
 
 func newUDPServer(t *testing.T, service func(shadowsocks.Handler) shadowsocks.Service, handler *packetHandler) *udpServer {
 	t.Helper()
+	return newUDPServerWithSink(t, service, handler, func(conn *net.UDPConn) N.PacketConn { return &batchSink{conn: conn} })
+}
+
+// newUDPServerWithSink serves the service with the sink newSink makes as
+// the conn it writes back through.
+func newUDPServerWithSink(t *testing.T, service func(shadowsocks.Handler) shadowsocks.Service, handler *packetHandler, newSink func(*net.UDPConn) N.PacketConn) *udpServer {
+	t.Helper()
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &udpServer{t: t, conn: conn, sink: &batchSink{conn: conn}, errors: make(chan error, 64)}
+	sink := newSink(conn)
+	s := &udpServer{t: t, conn: conn, errors: make(chan error, 64)}
+	s.sink, _ = sink.(*batchSink)
 	s.service = service(handler)
+	ctx, cancel := context.WithCancel(context.Background())
+	loopDone := make(chan struct{})
 	go func() {
+		defer close(loopDone)
 		for {
 			buffer := buf.NewPacket()
 			n, addr, err := conn.ReadFromUDPAddrPort(buffer.FreeBytes())
@@ -46,7 +58,7 @@ func newUDPServer(t *testing.T, service func(shadowsocks.Handler) shadowsocks.Se
 				return
 			}
 			buffer.Truncate(n)
-			err = s.service.NewPacket(context.Background(), s.sink, buffer, M.Metadata{Source: M.SocksaddrFromNetIP(addr)})
+			err = s.service.NewPacket(ctx, sink, buffer, M.Metadata{Source: M.SocksaddrFromNetIP(addr)})
 			if err != nil {
 				select {
 				case s.errors <- err:
@@ -55,7 +67,21 @@ func newUDPServer(t *testing.T, service func(shadowsocks.Handler) shadowsocks.Se
 			}
 		}
 	}()
-	t.Cleanup(func() { _ = conn.Close() })
+	t.Cleanup(func() {
+		cancel()
+		_ = conn.Close()
+		<-loopDone
+		handlersDone := make(chan struct{})
+		go func() {
+			handler.running.Wait()
+			close(handlersDone)
+		}()
+		select {
+		case <-handlersDone:
+		case <-time.After(5 * time.Second):
+			t.Error("NAT session handlers didn't exit")
+		}
+	})
 	return s
 }
 
@@ -75,6 +101,14 @@ type batchSink struct {
 	batches []int
 	sources []M.Socksaddr
 	raw     []byte
+	packets [][]byte
+}
+
+// written is every packet written to the client so far, as sent.
+func (s *batchSink) written() [][]byte {
+	s.access.Lock()
+	defer s.access.Unlock()
+	return append([][]byte(nil), s.packets...)
 }
 
 func (s *batchSink) last() []byte {
@@ -85,6 +119,9 @@ func (s *batchSink) last() []byte {
 
 func (s *batchSink) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
 	defer buffer.Release()
+	s.access.Lock()
+	s.packets = append(s.packets, append([]byte(nil), buffer.Bytes()...))
+	s.access.Unlock()
 	_, err := s.conn.WriteToUDPAddrPort(buffer.Bytes(), destination.AddrPort())
 	return err
 }
@@ -102,6 +139,7 @@ func (s *batchSink) WritePacketBatch(buffers []*buf.Buffer, destinations []M.Soc
 	for i, buffer := range buffers {
 		s.access.Lock()
 		s.raw = append([]byte(nil), buffer.Bytes()...)
+		s.packets = append(s.packets, s.raw)
 		s.access.Unlock()
 		if _, err := s.conn.WriteToUDPAddrPort(buffer.Bytes(), destinations[i].AddrPort()); err != nil {
 			return err
@@ -125,6 +163,7 @@ type natSession struct {
 
 type packetHandler struct {
 	sessions chan natSession
+	running  sync.WaitGroup
 }
 
 func newPacketHandler() *packetHandler {
@@ -136,7 +175,13 @@ func (h *packetHandler) NewConnection(ctx context.Context, conn net.Conn, metada
 }
 
 func (h *packetHandler) NewPacketConnection(ctx context.Context, conn N.PacketConn, metadata M.Metadata) error {
-	h.sessions <- natSession{ctx, conn, metadata}
+	h.running.Add(1)
+	defer h.running.Done()
+	select {
+	case h.sessions <- natSession{ctx, conn, metadata}:
+	case <-ctx.Done():
+		return nil
+	}
 	<-ctx.Done()
 	return nil
 }
@@ -166,8 +211,8 @@ func batchWriter(t *testing.T, conn N.PacketConn) (N.PacketWriter, N.PacketBatch
 	return writer, batchWriter
 }
 
-// clientWrite writes payload to destination through the client, which,
-// unlike net.Addr, takes a domain destination.
+// clientWrite writes payload to destination through the client's packet
+// writer, so the destination, a domain included, goes as an M.Socksaddr.
 func clientWrite(client N.NetPacketConn, payload string, destination M.Socksaddr) {
 	writer := client.(N.PacketWriter)
 	common.Must(writer.WritePacket(headroomBuffer(writer, []byte(payload)), destination))
@@ -287,8 +332,8 @@ func TestServiceBatchWriteDecryptsAsWritePacket(t *testing.T) {
 }
 
 // TestServiceBatchWriteFQDN checks a batch from a domain destination
-// carries the domain, which a net.Addr read can't show, by reading the
-// client's packet conn as an N.PacketConn.
+// carries the domain, read through the client's typed ReadPacket, which
+// returns the M.Socksaddr itself.
 func TestServiceBatchWriteFQDN(t *testing.T) {
 	t.Parallel()
 	method := "2022-blake3-aes-128-gcm"
