@@ -32,6 +32,9 @@ jobs:
       - name: Build
         run: |
           make test
+      - name: Race
+        run: |
+          go test -race ./...
   build_windows:
     name: Windows
     runs-on: windows-latest
