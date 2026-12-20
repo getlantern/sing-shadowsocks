@@ -64,12 +64,21 @@ func (c *noneConn) Write(b []byte) (n int, err error) {
 	if c.handshake {
 		return c.Conn.Write(b)
 	}
-	err = M.SocksaddrSerializer.WriteAddrPort(c.Conn, c.destination)
+	// The address and the first payload go out in one write, so the first
+	// segment's size is the payload's, not a fixed header length.
+	buffer := buf.NewSize(M.SocksaddrSerializer.AddrPortLen(c.destination) + len(b))
+	defer buffer.Release()
+	err = M.SocksaddrSerializer.WriteAddrPort(buffer, c.destination)
+	if err != nil {
+		return
+	}
+	common.Must1(buffer.Write(b))
+	_, err = c.Conn.Write(buffer.Bytes())
 	if err != nil {
 		return
 	}
 	c.handshake = true
-	return c.Conn.Write(b)
+	return len(b), nil
 }
 
 func (c *noneConn) WriteBuffer(buffer *buf.Buffer) error {
@@ -172,6 +181,16 @@ func (c *nonePacketConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 
 func (c *nonePacketConn) Headroom() int {
 	return M.MaxSocksaddrLength
+}
+
+// FrontHeadroom is the room WritePacket needs before each payload for its
+// address: copies through sing's bufio size their buffers by it.
+func (c *nonePacketConn) FrontHeadroom() int {
+	return M.MaxSocksaddrLength
+}
+
+func (c *nonePacketConn) Upstream() any {
+	return c.Conn
 }
 
 type NoneService struct {

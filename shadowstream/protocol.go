@@ -143,7 +143,7 @@ func (m *Method) DialConn(conn net.Conn, destination M.Socksaddr) (net.Conn, err
 		Conn:        conn,
 		destination: destination,
 	}
-	return shadowsocksConn, shadowsocksConn.writeRequest()
+	return shadowsocksConn, shadowsocksConn.writeRequest(nil)
 }
 
 func (m *Method) DialEarlyConn(conn net.Conn, destination M.Socksaddr) net.Conn {
@@ -166,8 +166,10 @@ type clientConn struct {
 	writeStream cipher.Stream
 }
 
-func (c *clientConn) writeRequest() error {
-	buffer := buf.NewSize(c.saltLength + M.SocksaddrSerializer.AddrPortLen(c.destination))
+// writeRequest writes the salt, the destination and payload in one write, so
+// the first segment's size is the payload's, not a fixed header length.
+func (c *clientConn) writeRequest(payload []byte) error {
+	buffer := buf.NewSize(c.saltLength + M.SocksaddrSerializer.AddrPortLen(c.destination) + len(payload))
 	defer buffer.Release()
 
 	salt := buffer.Extend(c.saltLength)
@@ -182,6 +184,7 @@ func (c *clientConn) writeRequest() error {
 	if err != nil {
 		return err
 	}
+	common.Must1(buffer.Write(payload))
 
 	stream.XORKeyStream(buffer.From(c.saltLength), buffer.From(c.saltLength))
 
@@ -224,14 +227,22 @@ func (c *clientConn) Read(p []byte) (n int, err error) {
 
 func (c *clientConn) Write(p []byte) (n int, err error) {
 	if c.writeStream == nil {
-		err = c.writeRequest()
+		err = c.writeRequest(p)
 		if err != nil {
 			return
 		}
+		return len(p), nil
 	}
 
 	c.writeStream.XORKeyStream(p, p)
 	return c.Conn.Write(p)
+}
+
+// NeedHandshake reports that the request hasn't been written: a caller that
+// expects the server to speak first must write before it reads, or the
+// server, still waiting for the request, never answers.
+func (c *clientConn) NeedHandshake() bool {
+	return c.writeStream == nil
 }
 
 func (c *clientConn) NeedAdditionalReadDeadline() bool {
