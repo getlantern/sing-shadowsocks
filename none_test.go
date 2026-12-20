@@ -91,3 +91,37 @@ func (addrConn) LocalAddr() net.Addr                { return nil }
 func (addrConn) SetDeadline(t time.Time) error      { return nil }
 func (addrConn) SetReadDeadline(t time.Time) error  { return nil }
 func (addrConn) SetWriteDeadline(t time.Time) error { return nil }
+
+// A first write that fails after part of the address reached the wire
+// leaves the conn failed: a retry doesn't send another address.
+func TestNoneRetryAfterAPartialFirstWrite(t *testing.T) {
+	wire := &partialNoneConn{limit: 5}
+	conn := NewNone().DialEarlyConn(wire, M.ParseSocksaddr("example.com:443"))
+	if _, err := conn.Write([]byte("hello")); err == nil {
+		t.Fatal("a first write the conn cut short succeeded")
+	}
+	wire.limit = 1 << 20
+	sent := wire.accepted
+	if _, err := conn.Write([]byte("retry")); err == nil {
+		t.Fatal("a write after a failed first write succeeded")
+	}
+	if wire.accepted != sent {
+		t.Fatalf("the retry put %d more bytes on the wire", wire.accepted-sent)
+	}
+}
+
+type partialNoneConn struct {
+	net.Conn
+	limit    int
+	accepted int
+}
+
+func (c *partialNoneConn) Write(b []byte) (int, error) {
+	if c.accepted+len(b) <= c.limit {
+		c.accepted += len(b)
+		return len(b), nil
+	}
+	n := c.limit - c.accepted
+	c.accepted = c.limit
+	return n, net.ErrClosed
+}

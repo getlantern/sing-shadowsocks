@@ -115,9 +115,22 @@ type clientConn struct {
 	destination M.Socksaddr
 	reader      *Reader
 	writer      *Writer
+	// requestErr is the error a failed request left the conn with.
+	requestErr error
 }
 
-func (c *clientConn) writeRequest(payload []byte) error {
+func (c *clientConn) writeRequest(payload []byte) (err error) {
+	if c.requestErr != nil {
+		return c.requestErr
+	}
+	// A failed request may have put part of itself on the wire; starting
+	// another would send a second salt mid-stream, so later writes fail too.
+	defer func() {
+		if err != nil {
+			c.requestErr = err
+		}
+	}()
+
 	salt := buf.NewSize(c.keySaltLength)
 	defer salt.Release()
 	salt.WriteRandom(c.keySaltLength)

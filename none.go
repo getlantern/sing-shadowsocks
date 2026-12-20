@@ -49,6 +49,9 @@ type noneConn struct {
 
 	handshake   bool
 	destination M.Socksaddr
+	// handshakeErr is the error a failed first write left the conn with: it
+	// may have sent part of the address, so a retry mustn't send another.
+	handshakeErr error
 }
 
 func (c *noneConn) clientHandshake() error {
@@ -64,6 +67,14 @@ func (c *noneConn) Write(b []byte) (n int, err error) {
 	if c.handshake {
 		return c.Conn.Write(b)
 	}
+	if c.handshakeErr != nil {
+		return 0, c.handshakeErr
+	}
+	defer func() {
+		if err != nil {
+			c.handshakeErr = err
+		}
+	}()
 	// The address and the first payload go out in one write, so the first
 	// segment's size is the payload's, not a fixed header length.
 	buffer := buf.NewSize(M.SocksaddrSerializer.AddrPortLen(c.destination) + len(b))

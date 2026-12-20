@@ -225,6 +225,8 @@ type clientConn struct {
 	requestSalt []byte
 	reader      *shadowaead.Reader
 	writer      *shadowaead.Writer
+	// requestErr is the error a failed request left the conn with.
+	requestErr error
 }
 
 func (m *Method) time() time.Time {
@@ -264,7 +266,17 @@ func (m *Method) writeExtendedIdentityHeaders(request *buf.Buffer, salt []byte) 
 	return nil
 }
 
-func (c *clientConn) writeRequest(payload []byte) error {
+func (c *clientConn) writeRequest(payload []byte) (err error) {
+	if c.requestErr != nil {
+		return c.requestErr
+	}
+	// A failed request may have put part of itself on the wire; starting
+	// another would send a second salt mid-stream, so later writes fail too.
+	defer func() {
+		if err != nil {
+			c.requestErr = err
+		}
+	}()
 	salt := make([]byte, c.keySaltLength)
 	common.Must1(io.ReadFull(rand.Reader, salt))
 
