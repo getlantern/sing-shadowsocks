@@ -133,13 +133,23 @@ func (c *clientConn) writeRequest(payload []byte) error {
 	// The request is written as sing-shadowsocks2 writes it, so the wire is
 	// the same: the plaintext is buffered a pooled buffer at a time into the
 	// encrypting writer, whose records are buffered, behind the salt, into
-	// another, and only full buffers reach the conn. Then the writer writes
-	// to the conn directly.
+	// another, which reaches the conn when full and, the rest, when it falls
+	// through. Then the writer writes to the conn directly.
 	request := buf.New()
+	content := buf.New()
+	defer func() {
+		// A successful Fallthrough releases its buffer and clears it here.
+		if request != nil {
+			request.Release()
+		}
+		if content != nil {
+			content.Release()
+		}
+	}()
 	common.Must1(request.Write(salt.Bytes()))
 	bufferedRequestWriter := bufio.NewBufferedWriter(c.Conn, request)
 	writer := NewWriter(bufferedRequestWriter, writeCipher, MaxPacketSize)
-	bufferedContentWriter := bufio.NewBufferedWriter(writer, buf.New())
+	bufferedContentWriter := bufio.NewBufferedWriter(writer, content)
 	err = M.SocksaddrSerializer.WriteAddrPort(bufferedContentWriter, c.destination)
 	if err != nil {
 		return err
@@ -152,10 +162,12 @@ func (c *clientConn) writeRequest(payload []byte) error {
 	if err != nil {
 		return err
 	}
+	content = nil
 	err = bufferedRequestWriter.Fallthrough()
 	if err != nil {
 		return err
 	}
+	request = nil
 	writer.upstream = c.Conn
 	c.writer = writer
 	return nil

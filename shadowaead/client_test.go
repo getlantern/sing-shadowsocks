@@ -46,6 +46,13 @@ func testClientFirstWrite(t *testing.T, size int) {
 			t.Fatalf("%d bytes: write %d of %d is %d bytes, not a full pooled buffer", size, i, len(log.writes), len(w))
 		}
 	}
+	// A later write continues the stream: same cipher, next nonces, straight
+	// to the conn.
+	more := bytes.Repeat([]byte("y"), 5000)
+	if _, err := conn.Write(bytes.Clone(more)); err != nil {
+		t.Fatal(err)
+	}
+	payload = append(payload, more...)
 
 	wire := bytes.Join(log.writes, nil)
 	key := buf.NewSize(method.keySaltLength)
@@ -67,5 +74,24 @@ func testClientFirstWrite(t *testing.T, size int) {
 	}
 	if want := append(bytes.Clone(header.Bytes()), payload...); !bytes.Equal(got, want) {
 		t.Fatalf("%d bytes: decrypted %d bytes, want the %d-byte destination and payload", size, len(got), len(want))
+	}
+}
+
+type failingConn struct{ net.Conn }
+
+func (failingConn) Write([]byte) (int, error) { return 0, net.ErrClosed }
+
+// A first write the conn refuses fails cleanly, whether it fails before or
+// after the content buffer falls through, and returns each pooled buffer once.
+func TestClientFirstWriteFailure(t *testing.T) {
+	method, err := New("aes-256-gcm", nil, "password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int{100, 100000} {
+		conn := method.DialEarlyConn(failingConn{}, M.ParseSocksaddr("example.com:443"))
+		if _, err := conn.Write(bytes.Repeat([]byte("x"), size)); err == nil {
+			t.Fatalf("%d bytes: a refused first write succeeded", size)
+		}
 	}
 }

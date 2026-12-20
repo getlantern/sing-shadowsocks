@@ -67,6 +67,19 @@ func TestNoneClientRemoteAddrIsTheServer(t *testing.T) {
 	}
 }
 
+// A write with no payload still sends the destination.
+func TestNoneEmptyFirstWriteSendsTheAddress(t *testing.T) {
+	log := &writeLog{}
+	destination := M.ParseSocksaddr("example.com:443")
+	conn := NewNone().DialEarlyConn(log, destination)
+	if _, err := conn.Write(nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(log.writes) != 1 || len(log.writes[0]) != M.SocksaddrSerializer.AddrPortLen(destination) {
+		t.Fatalf("writes %v, want one write of the address", log.writes)
+	}
+}
+
 // addrConn reports a remote address and nothing else.
 type addrConn struct{ remote net.Addr }
 
