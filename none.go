@@ -96,15 +96,17 @@ func (c *noneConn) WriteBuffer(buffer *buf.Buffer) error {
 	return common.Error(c.Conn.Write(buffer.Bytes()))
 }
 
+// NeedHandshake reports that the destination hasn't been written: a caller
+// expecting the server to speak first must write before it reads.
+func (c *noneConn) NeedHandshake() bool {
+	return !c.handshake
+}
+
 func (c *noneConn) FrontHeadroom() int {
 	if !c.handshake {
 		return M.SocksaddrSerializer.AddrPortLen(c.destination)
 	}
 	return 0
-}
-
-func (c *noneConn) RemoteAddr() net.Addr {
-	return c.destination.TCPAddr()
 }
 
 func (c *noneConn) Upstream() any {

@@ -4,6 +4,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/sha1"
+	"encoding/binary"
 	"io"
 	"net"
 
@@ -130,30 +131,42 @@ func (c *clientConn) writeRequest(payload []byte) error {
 		return err
 	}
 	writer := NewWriter(c.Conn, writeCipher, MaxPacketSize)
-	header := writer.Buffer()
-	common.Must1(header.Write(salt.Bytes()))
-	bufferedWriter := writer.BufferedWriter(header.Len())
 
-	if len(payload) > 0 {
-		err = M.SocksaddrSerializer.WriteAddrPort(bufferedWriter, c.destination)
-		if err != nil {
-			return err
-		}
-
-		_, err = bufferedWriter.Write(payload)
-		if err != nil {
-			return err
-		}
-	} else {
-		err = M.SocksaddrSerializer.WriteAddrPort(bufferedWriter, c.destination)
-		if err != nil {
-			return err
-		}
-	}
-
-	err = bufferedWriter.Flush()
+	plaintext := buf.NewSize(M.SocksaddrSerializer.AddrPortLen(c.destination) + len(payload))
+	defer plaintext.Release()
+	err = M.SocksaddrSerializer.WriteAddrPort(plaintext, c.destination)
 	if err != nil {
 		return err
+	}
+	common.Must1(plaintext.Write(payload))
+
+	// The salt and as many records as fit in one pooled buffer go out in one
+	// write, so the first segment's size follows the payload's; the rest
+	// follows through the writer.
+	request := buf.New()
+	defer request.Release()
+	common.Must1(request.Write(salt.Bytes()))
+	data := plaintext.Bytes()
+	for len(data) > 0 {
+		n := min(len(data), MaxPacketSize, request.FreeLen()-PacketLengthBufferSize-Overhead*2)
+		if n <= 0 {
+			break
+		}
+		var length [PacketLengthBufferSize]byte
+		binary.BigEndian.PutUint16(length[:], uint16(n))
+		writer.WriteChunk(request, length[:])
+		writer.WriteChunk(request, data[:n])
+		data = data[n:]
+	}
+	_, err = c.Conn.Write(request.Bytes())
+	if err != nil {
+		return err
+	}
+	if len(data) > 0 {
+		_, err = writer.Write(data)
+		if err != nil {
+			return err
+		}
 	}
 
 	c.writer = writer
@@ -215,10 +228,6 @@ func (c *clientConn) NeedHandshake() bool {
 	return c.writer == nil
 }
 
-func (c *clientConn) NeedAdditionalReadDeadline() bool {
-	return true
-}
-
 func (c *clientConn) Upstream() any {
 	return c.Conn
 }
@@ -255,7 +264,7 @@ func (c *clientPacketConn) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 	}
 	buffer.Truncate(n)
 	if buffer.Len() < c.keySaltLength {
-		return M.Socksaddr{}, io.ErrShortBuffer
+		return M.Socksaddr{}, shadowsocks.ErrPacketTooShort
 	}
 	key := buf.NewSize(c.keySaltLength)
 	Kdf(c.key, buffer.To(c.keySaltLength), key)

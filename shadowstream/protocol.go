@@ -245,10 +245,6 @@ func (c *clientConn) NeedHandshake() bool {
 	return c.writeStream == nil
 }
 
-func (c *clientConn) NeedAdditionalReadDeadline() bool {
-	return true
-}
-
 func (c *clientConn) Upstream() any {
 	return c.Conn
 }

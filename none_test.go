@@ -5,6 +5,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sagernet/sing/common/buf"
 	M "github.com/sagernet/sing/common/metadata"
@@ -56,3 +57,36 @@ func TestNoneFirstWriteIsOneSegment(t *testing.T) {
 		t.Fatalf("first write %q doesn't carry the payload", log.writes[0])
 	}
 }
+
+// Until the destination is written the client asks for a handshake write, so
+// a caller expecting the server to speak first writes before reading; and its
+// remote address is the server's, not the destination.
+func TestNoneClientHandshakeAndAddress(t *testing.T) {
+	server := &net.TCPAddr{IP: net.IPv4(192, 0, 2, 9), Port: 8388}
+	log := &writeLog{Conn: addrConn{server}}
+	conn := NewNone().DialEarlyConn(log, M.ParseSocksaddr("example.com:443"))
+	if !N.NeedHandshakeForWrite(conn) {
+		t.Fatal("a client that hasn't written the destination doesn't ask for a handshake")
+	}
+	if got := conn.RemoteAddr().String(); got != server.String() {
+		t.Fatalf("RemoteAddr = %s, want the server's %s", got, server)
+	}
+	if _, err := conn.Write(nil); err != nil {
+		t.Fatal(err)
+	}
+	if N.NeedHandshakeForWrite(conn) {
+		t.Fatal("a client that has written the destination still asks for a handshake")
+	}
+}
+
+// addrConn reports a remote address and nothing else.
+type addrConn struct{ remote net.Addr }
+
+func (c addrConn) RemoteAddr() net.Addr             { return c.remote }
+func (addrConn) Read([]byte) (int, error)           { return 0, net.ErrClosed }
+func (addrConn) Write(b []byte) (int, error)        { return len(b), nil }
+func (addrConn) Close() error                       { return nil }
+func (addrConn) LocalAddr() net.Addr                { return nil }
+func (addrConn) SetDeadline(t time.Time) error      { return nil }
+func (addrConn) SetReadDeadline(t time.Time) error  { return nil }
+func (addrConn) SetWriteDeadline(t time.Time) error { return nil }

@@ -1,6 +1,7 @@
 package shadowaead_2022
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -188,4 +189,35 @@ func expectShortRefused(t *testing.T, service shadowsocks.Service) {
 
 func base64Key(key []byte) string {
 	return base64.StdEncoding.EncodeToString(key)
+}
+
+// A client writes records no larger than a pooled buffer, as
+// sing-shadowsocks2's did, though a server accepts up to MaxPacketSize.
+func TestClientRecordsFitAPooledBuffer(t *testing.T) {
+	method, err := NewWithPassword("2022-blake3-aes-128-gcm", "AAAAAAAAAAAAAAAAAAAAAA==", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := &clientWriteLog{}
+	conn := method.DialEarlyConn(log, M.ParseSocksaddr("example.com:443"))
+	for _, size := range []int{60000, 100000} {
+		if _, err := conn.Write(bytes.Repeat([]byte("x"), size)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, w := range log.writes {
+		if w > buf.BufferSize {
+			t.Fatalf("write %d is %d bytes, more than a pooled buffer (%d)", i, w, buf.BufferSize)
+		}
+	}
+}
+
+type clientWriteLog struct {
+	net.Conn
+	writes []int
+}
+
+func (w *clientWriteLog) Write(b []byte) (int, error) {
+	w.writes = append(w.writes, len(b))
+	return len(b), nil
 }

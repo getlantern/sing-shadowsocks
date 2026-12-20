@@ -34,11 +34,15 @@ import (
 )
 
 const (
-	HeaderTypeClient              = 0
-	HeaderTypeServer              = 1
-	MaxPaddingLength              = 900
-	PacketNonceSize               = 24
-	MaxPacketSize                 = 65535
+	HeaderTypeClient = 0
+	HeaderTypeServer = 1
+	MaxPaddingLength = 900
+	PacketNonceSize  = 24
+	MaxPacketSize    = 65535
+	// clientMaxPacketSize caps the records a client writes, as
+	// sing-shadowsocks2's client did, to a pooled buffer's worth; servers
+	// still accept up to MaxPacketSize.
+	clientMaxPacketSize           = buf.BufferSize - shadowaead.PacketLengthBufferSize - shadowaead.Overhead*2
 	RequestHeaderFixedChunkLength = 1 + 8 + 2
 	PacketMinimalHeaderSize       = 30
 )
@@ -272,7 +276,7 @@ func (c *clientConn) writeRequest(payload []byte) error {
 	writer := shadowaead.NewWriter(
 		c.Conn,
 		writeCipher,
-		MaxPacketSize,
+		clientMaxPacketSize,
 	)
 
 	header := writer.Buffer()
@@ -318,7 +322,7 @@ func (c *clientConn) writeRequest(payload []byte) error {
 
 	err = writer.BufferedWriter(header.Len()).Flush()
 	if err != nil {
-		return E.Cause(err, "client handshake")
+		return err
 	}
 	if payloadLen < len(payload) {
 		_, err = writer.Write(payload[payloadLen:])
@@ -452,10 +456,6 @@ func (c *clientConn) WriteVectorised(buffers []*buf.Buffer) error {
 
 func (c *clientConn) NeedHandshake() bool {
 	return c.writer == nil
-}
-
-func (c *clientConn) NeedAdditionalReadDeadline() bool {
-	return true
 }
 
 func (c *clientConn) Upstream() any {
