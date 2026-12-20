@@ -4,13 +4,13 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/sha1"
-	"encoding/binary"
 	"io"
 	"net"
 
 	"github.com/sagernet/sing-shadowsocks"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing/common/bufio"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/common/rw"
@@ -130,45 +130,33 @@ func (c *clientConn) writeRequest(payload []byte) error {
 	if err != nil {
 		return err
 	}
-	writer := NewWriter(c.Conn, writeCipher, MaxPacketSize)
-
-	plaintext := buf.NewSize(M.SocksaddrSerializer.AddrPortLen(c.destination) + len(payload))
-	defer plaintext.Release()
-	err = M.SocksaddrSerializer.WriteAddrPort(plaintext, c.destination)
-	if err != nil {
-		return err
-	}
-	common.Must1(plaintext.Write(payload))
-
-	// The salt and as many records as fit in one pooled buffer go out in one
-	// write, so the first segment's size follows the payload's; the rest
-	// follows through the writer.
+	// The request is written as sing-shadowsocks2 writes it, so the wire is
+	// the same: the plaintext is buffered a pooled buffer at a time into the
+	// encrypting writer, whose records are buffered, behind the salt, into
+	// another, and only full buffers reach the conn. Then the writer writes
+	// to the conn directly.
 	request := buf.New()
-	defer request.Release()
 	common.Must1(request.Write(salt.Bytes()))
-	data := plaintext.Bytes()
-	for len(data) > 0 {
-		n := min(len(data), MaxPacketSize, request.FreeLen()-PacketLengthBufferSize-Overhead*2)
-		if n <= 0 {
-			break
-		}
-		var length [PacketLengthBufferSize]byte
-		binary.BigEndian.PutUint16(length[:], uint16(n))
-		writer.WriteChunk(request, length[:])
-		writer.WriteChunk(request, data[:n])
-		data = data[n:]
-	}
-	_, err = c.Conn.Write(request.Bytes())
+	bufferedRequestWriter := bufio.NewBufferedWriter(c.Conn, request)
+	writer := NewWriter(bufferedRequestWriter, writeCipher, MaxPacketSize)
+	bufferedContentWriter := bufio.NewBufferedWriter(writer, buf.New())
+	err = M.SocksaddrSerializer.WriteAddrPort(bufferedContentWriter, c.destination)
 	if err != nil {
 		return err
 	}
-	if len(data) > 0 {
-		_, err = writer.Write(data)
-		if err != nil {
-			return err
-		}
+	_, err = bufferedContentWriter.Write(payload)
+	if err != nil {
+		return err
 	}
-
+	err = bufferedContentWriter.Fallthrough()
+	if err != nil {
+		return err
+	}
+	err = bufferedRequestWriter.Fallthrough()
+	if err != nil {
+		return err
+	}
+	writer.upstream = c.Conn
 	c.writer = writer
 	return nil
 }

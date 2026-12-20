@@ -20,9 +20,16 @@ func (w *writeLog) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// A first payload larger than one record still goes out, salt and records
-// together, as one write, and decrypts to the destination and the payload.
-func TestClientFirstWriteIsOneSegment(t *testing.T) {
+// The first payload goes out as sing-shadowsocks2 sends it: the salt and its
+// records in pooled-buffer-sized writes, each full but the last, and it
+// decrypts to the destination and the payload.
+func TestClientFirstWriteFillsPooledBuffers(t *testing.T) {
+	for _, size := range []int{100, buf.BufferSize - 1024, 100000} {
+		testClientFirstWrite(t, size)
+	}
+}
+
+func testClientFirstWrite(t *testing.T, size int) {
 	method, err := New("aes-256-gcm", nil, "password")
 	if err != nil {
 		t.Fatal(err)
@@ -30,15 +37,17 @@ func TestClientFirstWriteIsOneSegment(t *testing.T) {
 	log := &writeLog{}
 	destination := M.ParseSocksaddr("example.com:443")
 	conn := method.DialEarlyConn(log, destination)
-	payload := bytes.Repeat([]byte("x"), 20000)
+	payload := bytes.Repeat([]byte("x"), size)
 	if n, err := conn.Write(payload); err != nil || n != len(payload) {
-		t.Fatalf("Write = %d, %v", n, err)
+		t.Fatalf("%d bytes: Write = %d, %v", size, n, err)
 	}
-	if len(log.writes) != 1 {
-		t.Fatalf("first write went out as %d writes", len(log.writes))
+	for i, w := range log.writes[:len(log.writes)-1] {
+		if len(w) != buf.BufferSize {
+			t.Fatalf("%d bytes: write %d of %d is %d bytes, not a full pooled buffer", size, i, len(log.writes), len(w))
+		}
 	}
 
-	wire := log.writes[0]
+	wire := bytes.Join(log.writes, nil)
 	key := buf.NewSize(method.keySaltLength)
 	Kdf(method.key, wire[:method.keySaltLength], key)
 	readCipher, err := method.constructor(key.Bytes())
@@ -57,6 +66,6 @@ func TestClientFirstWriteIsOneSegment(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := append(bytes.Clone(header.Bytes()), payload...); !bytes.Equal(got, want) {
-		t.Fatalf("decrypted %d bytes, want the %d-byte destination and payload", len(got), len(want))
+		t.Fatalf("%d bytes: decrypted %d bytes, want the %d-byte destination and payload", size, len(got), len(want))
 	}
 }
