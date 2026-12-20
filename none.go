@@ -92,19 +92,31 @@ func (c *noneConn) Write(b []byte) (n int, err error) {
 	return len(b), nil
 }
 
-func (c *noneConn) WriteBuffer(buffer *buf.Buffer) error {
+func (c *noneConn) WriteBuffer(buffer *buf.Buffer) (err error) {
 	defer buffer.Release()
 	if c.handshake {
 		return common.Error(c.Conn.Write(buffer.Bytes()))
 	}
+	if c.handshakeErr != nil {
+		return c.handshakeErr
+	}
+	defer func() {
+		if err != nil {
+			c.handshakeErr = err
+		}
+	}()
 
 	header := buf.With(buffer.ExtendHeader(M.SocksaddrSerializer.AddrPortLen(c.destination)))
-	err := M.SocksaddrSerializer.WriteAddrPort(header, c.destination)
+	err = M.SocksaddrSerializer.WriteAddrPort(header, c.destination)
+	if err != nil {
+		return err
+	}
+	_, err = c.Conn.Write(buffer.Bytes())
 	if err != nil {
 		return err
 	}
 	c.handshake = true
-	return common.Error(c.Conn.Write(buffer.Bytes()))
+	return nil
 }
 
 func (c *noneConn) FrontHeadroom() int {

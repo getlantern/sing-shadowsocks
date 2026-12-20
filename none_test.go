@@ -125,3 +125,36 @@ func (c *partialNoneConn) Write(b []byte) (int, error) {
 	c.accepted = c.limit
 	return n, net.ErrClosed
 }
+
+// The buffered write path keeps the same failure: neither path's retry sends
+// another address after the other's first write failed.
+func TestNoneBufferedRetryAfterAPartialFirstWrite(t *testing.T) {
+	for _, firstBuffered := range []bool{true, false} {
+		wire := &partialNoneConn{limit: 5}
+		conn := NewNone().DialEarlyConn(wire, M.ParseSocksaddr("example.com:443"))
+		writer := conn.(interface{ WriteBuffer(*buf.Buffer) error })
+		write := func(buffered bool) error {
+			if !buffered {
+				_, err := conn.Write([]byte("hello"))
+				return err
+			}
+			buffer := buf.NewSize(M.MaxSocksaddrLength + 16)
+			buffer.Resize(M.MaxSocksaddrLength, 0)
+			buffer.Write([]byte("hello"))
+			return writer.WriteBuffer(buffer)
+		}
+		if err := write(firstBuffered); err == nil {
+			t.Fatalf("buffered=%v: a first write the conn cut short succeeded", firstBuffered)
+		}
+		wire.limit = 1 << 20
+		sent := wire.accepted
+		for _, buffered := range []bool{!firstBuffered, firstBuffered, !firstBuffered} {
+			if err := write(buffered); err == nil {
+				t.Fatalf("buffered=%v: a retry after a failed first write succeeded", buffered)
+			}
+		}
+		if wire.accepted != sent {
+			t.Fatalf("retries put %d more bytes on the wire", wire.accepted-sent)
+		}
+	}
+}
