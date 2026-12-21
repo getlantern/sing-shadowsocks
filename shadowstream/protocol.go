@@ -143,7 +143,7 @@ func (m *Method) DialConn(conn net.Conn, destination M.Socksaddr) (net.Conn, err
 		Conn:        conn,
 		destination: destination,
 	}
-	return shadowsocksConn, shadowsocksConn.writeRequest()
+	return shadowsocksConn, shadowsocksConn.writeRequest(nil)
 }
 
 func (m *Method) DialEarlyConn(conn net.Conn, destination M.Socksaddr) net.Conn {
@@ -164,10 +164,25 @@ type clientConn struct {
 	destination M.Socksaddr
 	readStream  cipher.Stream
 	writeStream cipher.Stream
+	// requestErr is the error a failed request left the conn with.
+	requestErr error
 }
 
-func (c *clientConn) writeRequest() error {
-	buffer := buf.NewSize(c.saltLength + M.SocksaddrSerializer.AddrPortLen(c.destination))
+// writeRequest writes the salt, the destination and payload in one write, so
+// the first segment's size is the payload's, not a fixed header length.
+func (c *clientConn) writeRequest(payload []byte) (err error) {
+	if c.requestErr != nil {
+		return c.requestErr
+	}
+	// A failed request may have put part of itself on the wire; starting
+	// another would send a second salt mid-stream, so later writes fail too.
+	defer func() {
+		if err != nil {
+			c.requestErr = err
+		}
+	}()
+
+	buffer := buf.NewSize(c.saltLength + M.SocksaddrSerializer.AddrPortLen(c.destination) + len(payload))
 	defer buffer.Release()
 
 	salt := buffer.Extend(c.saltLength)
@@ -182,6 +197,7 @@ func (c *clientConn) writeRequest() error {
 	if err != nil {
 		return err
 	}
+	common.Must1(buffer.Write(payload))
 
 	stream.XORKeyStream(buffer.From(c.saltLength), buffer.From(c.saltLength))
 
@@ -224,18 +240,22 @@ func (c *clientConn) Read(p []byte) (n int, err error) {
 
 func (c *clientConn) Write(p []byte) (n int, err error) {
 	if c.writeStream == nil {
-		err = c.writeRequest()
+		err = c.writeRequest(p)
 		if err != nil {
 			return
 		}
+		return len(p), nil
 	}
 
 	c.writeStream.XORKeyStream(p, p)
 	return c.Conn.Write(p)
 }
 
-func (c *clientConn) NeedAdditionalReadDeadline() bool {
-	return true
+// NeedHandshake reports that the request hasn't been written: a caller that
+// expects the server to speak first must write before it reads, or the
+// server, still waiting for the request, never answers.
+func (c *clientConn) NeedHandshake() bool {
+	return c.writeStream == nil
 }
 
 func (c *clientConn) Upstream() any {

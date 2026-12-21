@@ -34,11 +34,15 @@ import (
 )
 
 const (
-	HeaderTypeClient              = 0
-	HeaderTypeServer              = 1
-	MaxPaddingLength              = 900
-	PacketNonceSize               = 24
-	MaxPacketSize                 = 65535
+	HeaderTypeClient = 0
+	HeaderTypeServer = 1
+	MaxPaddingLength = 900
+	PacketNonceSize  = 24
+	MaxPacketSize    = 65535
+	// clientMaxPacketSize caps the records a client writes, as
+	// sing-shadowsocks2's client did, to a pooled buffer's worth; servers
+	// still accept up to MaxPacketSize.
+	clientMaxPacketSize           = buf.BufferSize - shadowaead.PacketLengthBufferSize - shadowaead.Overhead*2
 	RequestHeaderFixedChunkLength = 1 + 8 + 2
 	PacketMinimalHeaderSize       = 30
 )
@@ -221,6 +225,8 @@ type clientConn struct {
 	requestSalt []byte
 	reader      *shadowaead.Reader
 	writer      *shadowaead.Writer
+	// requestErr is the error a failed request left the conn with.
+	requestErr error
 }
 
 func (m *Method) time() time.Time {
@@ -260,7 +266,17 @@ func (m *Method) writeExtendedIdentityHeaders(request *buf.Buffer, salt []byte) 
 	return nil
 }
 
-func (c *clientConn) writeRequest(payload []byte) error {
+func (c *clientConn) writeRequest(payload []byte) (err error) {
+	if c.requestErr != nil {
+		return c.requestErr
+	}
+	// A failed request may have put part of itself on the wire; starting
+	// another would send a second salt mid-stream, so later writes fail too.
+	defer func() {
+		if err != nil {
+			c.requestErr = err
+		}
+	}()
 	salt := make([]byte, c.keySaltLength)
 	common.Must1(io.ReadFull(rand.Reader, salt))
 
@@ -272,7 +288,7 @@ func (c *clientConn) writeRequest(payload []byte) error {
 	writer := shadowaead.NewWriter(
 		c.Conn,
 		writeCipher,
-		MaxPacketSize,
+		clientMaxPacketSize,
 	)
 
 	header := writer.Buffer()
@@ -318,7 +334,7 @@ func (c *clientConn) writeRequest(payload []byte) error {
 
 	err = writer.BufferedWriter(header.Len()).Flush()
 	if err != nil {
-		return E.Cause(err, "client handshake")
+		return err
 	}
 	if payloadLen < len(payload) {
 		_, err = writer.Write(payload[payloadLen:])
@@ -452,10 +468,6 @@ func (c *clientConn) WriteVectorised(buffers []*buf.Buffer) error {
 
 func (c *clientConn) NeedHandshake() bool {
 	return c.writer == nil
-}
-
-func (c *clientConn) NeedAdditionalReadDeadline() bool {
-	return true
 }
 
 func (c *clientConn) Upstream() any {

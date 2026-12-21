@@ -10,6 +10,7 @@ import (
 	"github.com/sagernet/sing-shadowsocks"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing/common/bufio"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/common/rw"
@@ -114,9 +115,22 @@ type clientConn struct {
 	destination M.Socksaddr
 	reader      *Reader
 	writer      *Writer
+	// requestErr is the error a failed request left the conn with.
+	requestErr error
 }
 
-func (c *clientConn) writeRequest(payload []byte) error {
+func (c *clientConn) writeRequest(payload []byte) (err error) {
+	if c.requestErr != nil {
+		return c.requestErr
+	}
+	// A failed request may have put part of itself on the wire; starting
+	// another would send a second salt mid-stream, so later writes fail too.
+	defer func() {
+		if err != nil {
+			c.requestErr = err
+		}
+	}()
+
 	salt := buf.NewSize(c.keySaltLength)
 	defer salt.Release()
 	salt.WriteRandom(c.keySaltLength)
@@ -129,33 +143,45 @@ func (c *clientConn) writeRequest(payload []byte) error {
 	if err != nil {
 		return err
 	}
-	writer := NewWriter(c.Conn, writeCipher, MaxPacketSize)
-	header := writer.Buffer()
-	common.Must1(header.Write(salt.Bytes()))
-	bufferedWriter := writer.BufferedWriter(header.Len())
-
-	if len(payload) > 0 {
-		err = M.SocksaddrSerializer.WriteAddrPort(bufferedWriter, c.destination)
-		if err != nil {
-			return err
+	// The request is written as sing-shadowsocks2 writes it, so the wire is
+	// the same: the plaintext is buffered a pooled buffer at a time into the
+	// encrypting writer, whose records are buffered, behind the salt, into
+	// another, which reaches the conn when full and, the rest, when it falls
+	// through. Then the writer writes to the conn directly.
+	request := buf.New()
+	content := buf.New()
+	defer func() {
+		// A successful Fallthrough releases its buffer and clears it here.
+		if request != nil {
+			request.Release()
 		}
-
-		_, err = bufferedWriter.Write(payload)
-		if err != nil {
-			return err
+		if content != nil {
+			content.Release()
 		}
-	} else {
-		err = M.SocksaddrSerializer.WriteAddrPort(bufferedWriter, c.destination)
-		if err != nil {
-			return err
-		}
-	}
-
-	err = bufferedWriter.Flush()
+	}()
+	common.Must1(request.Write(salt.Bytes()))
+	bufferedRequestWriter := bufio.NewBufferedWriter(c.Conn, request)
+	writer := NewWriter(bufferedRequestWriter, writeCipher, MaxPacketSize)
+	bufferedContentWriter := bufio.NewBufferedWriter(writer, content)
+	err = M.SocksaddrSerializer.WriteAddrPort(bufferedContentWriter, c.destination)
 	if err != nil {
 		return err
 	}
-
+	_, err = bufferedContentWriter.Write(payload)
+	if err != nil {
+		return err
+	}
+	err = bufferedContentWriter.Fallthrough()
+	if err != nil {
+		return err
+	}
+	content = nil
+	err = bufferedRequestWriter.Fallthrough()
+	if err != nil {
+		return err
+	}
+	request = nil
+	writer.upstream = c.Conn
 	c.writer = writer
 	return nil
 }
@@ -215,10 +241,6 @@ func (c *clientConn) NeedHandshake() bool {
 	return c.writer == nil
 }
 
-func (c *clientConn) NeedAdditionalReadDeadline() bool {
-	return true
-}
-
 func (c *clientConn) Upstream() any {
 	return c.Conn
 }
@@ -255,7 +277,7 @@ func (c *clientPacketConn) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 	}
 	buffer.Truncate(n)
 	if buffer.Len() < c.keySaltLength {
-		return M.Socksaddr{}, io.ErrShortBuffer
+		return M.Socksaddr{}, shadowsocks.ErrPacketTooShort
 	}
 	key := buf.NewSize(c.keySaltLength)
 	Kdf(c.key, buffer.To(c.keySaltLength), key)

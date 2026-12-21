@@ -49,6 +49,9 @@ type noneConn struct {
 
 	handshake   bool
 	destination M.Socksaddr
+	// handshakeErr is the error a failed first write left the conn with: it
+	// may have sent part of the address, so a retry mustn't send another.
+	handshakeErr error
 }
 
 func (c *noneConn) clientHandshake() error {
@@ -64,27 +67,56 @@ func (c *noneConn) Write(b []byte) (n int, err error) {
 	if c.handshake {
 		return c.Conn.Write(b)
 	}
-	err = M.SocksaddrSerializer.WriteAddrPort(c.Conn, c.destination)
+	if c.handshakeErr != nil {
+		return 0, c.handshakeErr
+	}
+	defer func() {
+		if err != nil {
+			c.handshakeErr = err
+		}
+	}()
+	// The address and the first payload go out in one write, so the first
+	// segment's size is the payload's, not a fixed header length.
+	buffer := buf.NewSize(M.SocksaddrSerializer.AddrPortLen(c.destination) + len(b))
+	defer buffer.Release()
+	err = M.SocksaddrSerializer.WriteAddrPort(buffer, c.destination)
+	if err != nil {
+		return
+	}
+	common.Must1(buffer.Write(b))
+	_, err = c.Conn.Write(buffer.Bytes())
 	if err != nil {
 		return
 	}
 	c.handshake = true
-	return c.Conn.Write(b)
+	return len(b), nil
 }
 
-func (c *noneConn) WriteBuffer(buffer *buf.Buffer) error {
+func (c *noneConn) WriteBuffer(buffer *buf.Buffer) (err error) {
 	defer buffer.Release()
 	if c.handshake {
 		return common.Error(c.Conn.Write(buffer.Bytes()))
 	}
+	if c.handshakeErr != nil {
+		return c.handshakeErr
+	}
+	defer func() {
+		if err != nil {
+			c.handshakeErr = err
+		}
+	}()
 
 	header := buf.With(buffer.ExtendHeader(M.SocksaddrSerializer.AddrPortLen(c.destination)))
-	err := M.SocksaddrSerializer.WriteAddrPort(header, c.destination)
+	err = M.SocksaddrSerializer.WriteAddrPort(header, c.destination)
+	if err != nil {
+		return err
+	}
+	_, err = c.Conn.Write(buffer.Bytes())
 	if err != nil {
 		return err
 	}
 	c.handshake = true
-	return common.Error(c.Conn.Write(buffer.Bytes()))
+	return nil
 }
 
 func (c *noneConn) FrontHeadroom() int {
@@ -92,10 +124,6 @@ func (c *noneConn) FrontHeadroom() int {
 		return M.SocksaddrSerializer.AddrPortLen(c.destination)
 	}
 	return 0
-}
-
-func (c *noneConn) RemoteAddr() net.Addr {
-	return c.destination.TCPAddr()
 }
 
 func (c *noneConn) Upstream() any {
@@ -172,6 +200,16 @@ func (c *nonePacketConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 
 func (c *nonePacketConn) Headroom() int {
 	return M.MaxSocksaddrLength
+}
+
+// FrontHeadroom is the room WritePacket needs before each payload for its
+// address: copies through sing's bufio size their buffers by it.
+func (c *nonePacketConn) FrontHeadroom() int {
+	return M.MaxSocksaddrLength
+}
+
+func (c *nonePacketConn) Upstream() any {
+	return c.Conn
 }
 
 type NoneService struct {
