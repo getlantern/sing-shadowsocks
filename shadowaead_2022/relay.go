@@ -170,7 +170,7 @@ func (s *RelayService[U]) newConnection(ctx context.Context, conn net.Conn, meta
 	copy(keyMaterial[s.keySaltLength:], requestSalt)
 	identitySubkey := buf.NewSize(s.keySaltLength)
 	identitySubkey.Extend(identitySubkey.FreeLen())
-	blake3.DeriveKey(identitySubkey.Bytes(), "shadowsocks 2022 identity subkey", keyMaterial)
+	deriveKey(identitySubkey.Bytes(), "shadowsocks 2022 identity subkey", keyMaterial)
 	b, err := s.blockConstructor(identitySubkey.Bytes())
 	identitySubkey.Release()
 	if err != nil {

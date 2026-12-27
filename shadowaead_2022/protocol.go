@@ -165,7 +165,7 @@ func SessionKey(psk []byte, salt []byte, keyLength int) []byte {
 	copy(sessionKey, psk)
 	copy(sessionKey[len(psk):], salt)
 	outKey := make([]byte, keyLength)
-	blake3.DeriveKey(outKey, "shadowsocks 2022 session subkey", sessionKey)
+	deriveKey(outKey, "shadowsocks 2022 session subkey", sessionKey)
 	return outKey
 }
 
@@ -248,7 +248,7 @@ func (m *Method) writeExtendedIdentityHeaders(request *buf.Buffer, salt []byte) 
 		copy(keyMaterial[m.keySaltLength:], salt)
 		identitySubkey := buf.NewSize(m.keySaltLength)
 		identitySubkey.Extend(identitySubkey.FreeLen())
-		blake3.DeriveKey(identitySubkey.Bytes(), "shadowsocks 2022 identity subkey", keyMaterial)
+		deriveKey(identitySubkey.Bytes(), "shadowsocks 2022 identity subkey", keyMaterial)
 
 		pskHash := m.pskHash[aes.BlockSize*i : aes.BlockSize*(i+1)]
 

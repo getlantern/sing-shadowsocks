@@ -157,7 +157,7 @@ func (s *MultiService[U]) NewConnection0(ctx context.Context, conn net.Conn, met
 	copy(keyMaterial[s.keySaltLength:], requestSalt)
 	identitySubkey := buf.NewSize(s.keySaltLength)
 	identitySubkey.Extend(identitySubkey.FreeLen())
-	blake3.DeriveKey(identitySubkey.Bytes(), "shadowsocks 2022 identity subkey", keyMaterial)
+	deriveKey(identitySubkey.Bytes(), "shadowsocks 2022 identity subkey", keyMaterial)
 	b, err := s.blockConstructor(identitySubkey.Bytes())
 	identitySubkey.Release()
 	if err != nil {
